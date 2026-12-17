@@ -31,3 +31,4 @@ openai
 cloudinary 
 django-cloudinary-storage
 Pillow
+stripe

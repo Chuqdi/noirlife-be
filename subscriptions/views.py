@@ -1,61 +1,181 @@
-# subscriptions/views.py
-import hmac
-from datetime import datetime, timezone as dt_tz
-from django.conf import settings
-from django.contrib.auth import get_user_model
-from django.db import IntegrityError, transaction
-from rest_framework.decorators import api_view, authentication_classes, permission_classes
-from rest_framework.response import Response
-from rest_framework.permissions import AllowAny
-from .models import Subscription, WebhookEvent
+import logging
+import math
 
-User = get_user_model()
+import stripe
+from django.db import transaction
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from rest_framework import status
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
 
-ACTIVE_TYPES = {"INITIAL_PURCHASE", "RENEWAL", "UNCANCELLATION", "PRODUCT_CHANGE",
-                "NON_RENEWING_PURCHASE"}
+# Change this import to match the location in your own project.
+from utils.ResponseGenerator import ResponseGenerator
 
-@api_view(["POST"])
-@authentication_classes([])
-@permission_classes([AllowAny])
-def revenuecat_webhook(request):
-    auth = request.headers.get("Authorization", "")
-    if not hmac.compare_digest(auth, settings.REVENUECAT_WEBHOOK_AUTH):
-        return Response(status=401)
+from .models import Subscription, SubscriptionLink
+from .serializers import CreateSubscriptionLinkSerializer, ExchangeSubscriptionTokenSerializer
+from .services import (
+    change_cancellation, consume_link, create_checkout, create_link,
+    create_portal, get_subscription, refresh_subscription,
+)
 
-    event = request.data.get("event", {})
-    event_id, etype = event.get("id"), event.get("type")
-    app_user_id = event.get("app_user_id", "")
+logger = logging.getLogger(__name__)
 
-    try:
-        user = User.objects.get(pk=app_user_id)
-    except (User.DoesNotExist, ValueError):
-        return Response({"ok": True})  # anonymous/unknown id: ack so RC doesn't retry forever
 
-    try:
-        with transaction.atomic():
-            WebhookEvent.objects.create(event_id=event_id, type=etype, payload=request.data)
-            sub, _ = Subscription.objects.select_for_update().get_or_create(user=user)
+def subscription_data(sub):
+    now = timezone.now()
+    days = 0
+    if sub.status == Subscription.Status.TRIALING and sub.trial_end:
+        days = max(0, math.ceil((sub.trial_end - now).total_seconds() / 86400))
 
-            exp_ms = event.get("expiration_at_ms")
-            if exp_ms:
-                sub.expires_at = datetime.fromtimestamp(exp_ms / 1000, tz=dt_tz.utc)
-            sub.product_id = event.get("product_id", sub.product_id)
+    scheduled = bool(sub.cancel_at_period_end or sub.cancel_at)
+    next_billing_date = None
+    if not scheduled:
+        if sub.status == Subscription.Status.TRIALING:
+            next_billing_date = sub.trial_end
+        elif sub.status == Subscription.Status.ACTIVE:
+            next_billing_date = sub.current_period_end
+    if next_billing_date and next_billing_date <= now:
+        next_billing_date = None
 
-            if etype in ACTIVE_TYPES:
-                sub.is_active = True
-                sub.is_trial = event.get("period_type") == "TRIAL"
-                sub.will_renew = True
-                sub.billing_issue = False
-            elif etype == "CANCELLATION":
-                sub.will_renew = False   # still active until expires_at
-            elif etype == "BILLING_ISSUE":
-                sub.billing_issue = True
-            elif etype == "EXPIRATION":
-                sub.is_active = False
-                sub.is_trial = False
-                sub.will_renew = False
-            sub.save()
-    except IntegrityError:
-        pass  # duplicate event, already processed
+    return {
+        'status': sub.status,
+        'has_access': sub.has_access,
+        'has_used_trial': sub.has_used_trial,
+        'trial_eligible': not sub.has_used_trial,
+        'plan': {'name': 'Premium', 'amount': '4.99', 'currency': 'USD',
+                 'interval': 'month', 'trial_days': 7},
+        'trial_start': sub.trial_start,
+        'trial_end': sub.trial_end,
+        'days_remaining': days,
+        'current_period_end': sub.current_period_end,
+        'cancel_at_period_end': sub.cancel_at_period_end,
+        'cancel_at': sub.cancel_at,
+        'cancellation_scheduled': scheduled,
+        'next_billing_date': next_billing_date,
+        'has_billing_profile': bool(sub.stripe_customer_id),
+    }
 
-    return Response({"ok": True})
+
+# Keep explicit service transactions independent even if the project uses
+# DATABASES['default']['ATOMIC_REQUESTS'] = True.
+@method_decorator(transaction.non_atomic_requests, name='dispatch')
+class SubscriptionAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'subscription'
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response['Cache-Control'] = 'no-store'
+        return response
+
+    def handle_exception(self, exc):
+        if isinstance(exc, stripe.StripeError):
+            logger.exception('Stripe API request failed')
+            return ResponseGenerator.response(
+                data=None, message='Billing service is temporarily unavailable. Please try again.',
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        # Preserve DRF authentication, validation and throttling status/headers.
+        original = super().handle_exception(exc)
+        detail = original.data
+        if isinstance(detail, dict) and 'detail' in detail:
+            message = str(detail['detail'])
+            data = None
+        else:
+            message = 'Invalid request.'
+            data = detail
+        wrapped = ResponseGenerator.response(data=data, message=message, status=original.status_code)
+        for name, value in original.items():
+            wrapped[name] = value
+        wrapped.exception = original.exception
+        return wrapped
+
+
+class SubscriptionStatusView(SubscriptionAPIView):
+    def get(self, request):
+        if request.query_params.get('refresh') == '1':
+            subscription = refresh_subscription(request.user)
+        else:
+            subscription = get_subscription(request.user)
+        return ResponseGenerator.response(
+            data=subscription_data(subscription), message='Subscription status retrieved successfully.',
+            status=status.HTTP_200_OK,
+        )
+
+
+class CreateCheckoutSessionView(SubscriptionAPIView):
+    throttle_scope = 'subscription_action'
+
+    def post(self, request):
+        data = create_checkout(request.user)
+        return ResponseGenerator.response(
+            data=data, message='Checkout session created successfully.', status=status.HTTP_200_OK,
+        )
+
+
+class CreateSubscriptionLinkView(SubscriptionAPIView):
+    throttle_scope = 'subscription_action'
+
+    def post(self, request):
+        serializer = CreateSubscriptionLinkSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = create_link(request.user, serializer.validated_data['purpose'])
+        return ResponseGenerator.response(
+            data=data, message='Subscription link created successfully.', status=status.HTTP_201_CREATED,
+        )
+
+
+class ExchangeSubscriptionTokenView(SubscriptionAPIView):
+    # Only the single-use handoff token authorizes this specific action.
+    # This endpoint does not issue an account-wide JWT or log the user in.
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_scope = 'subscription_exchange'
+
+    def post(self, request):
+        serializer = ExchangeSubscriptionTokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user, purpose = consume_link(serializer.validated_data['token'])
+        if purpose == SubscriptionLink.Purpose.PORTAL:
+            data = create_portal(user)
+        else:
+            data = create_checkout(user)
+        data['purpose'] = purpose
+        return ResponseGenerator.response(
+            data=data, message='Subscription link exchanged successfully.', status=status.HTTP_200_OK,
+        )
+
+
+class CreateBillingPortalView(SubscriptionAPIView):
+    throttle_scope = 'subscription_action'
+
+    def post(self, request):
+        return ResponseGenerator.response(
+            data=create_portal(request.user), message='Billing portal created successfully.',
+            status=status.HTTP_200_OK,
+        )
+
+
+class CancelSubscriptionView(SubscriptionAPIView):
+    throttle_scope = 'subscription_action'
+
+    def post(self, request):
+        subscription = change_cancellation(request.user, cancel=True)
+        return ResponseGenerator.response(
+            data=subscription_data(subscription), message='Subscription cancellation scheduled.',
+            status=status.HTTP_200_OK,
+        )
+
+
+class ResumeSubscriptionView(SubscriptionAPIView):
+    throttle_scope = 'subscription_action'
+
+    def post(self, request):
+        subscription = change_cancellation(request.user, cancel=False)
+        return ResponseGenerator.response(
+            data=subscription_data(subscription), message='Subscription renewal enabled.',
+            status=status.HTTP_200_OK,
+        )

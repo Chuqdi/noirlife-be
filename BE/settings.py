@@ -60,7 +60,6 @@ INSTALLED_APPS = [
     "lockeddestinations",
     "homelocations",
     "locations",
-    "subscriptions"
 ]
 
 MIDDLEWARE = [
@@ -260,3 +259,5 @@ TWILIO_STATUS_CALLBACK_URL=os.environ.get("TWILIO_STATUS_CALLBACK_URL")
 TWILIO_MESSAGING_SERVICE_SID=os.environ.get("TWILIO_MESSAGING_SERVICE_SID")
 
 REVENUECAT_WEBHOOK_AUTH = os.environ["REVENUECAT_WEBHOOK_AUTH"]  # the secret you set in RevenueCat, without "Bearer "
+
+
