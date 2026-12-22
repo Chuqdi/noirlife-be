@@ -67,3 +67,48 @@ class StripeWebhookEvent(models.Model):
     event_id = models.CharField(max_length=255, primary_key=True)
     event_type = models.CharField(max_length=100)
     processed_at = models.DateTimeField(auto_now_add=True)
+
+
+class SubscriptionNotification(models.Model):
+    """Durable, deduplicated Expo push outbox for subscription notices."""
+
+    class State(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        SENDING = 'sending', 'Sending'
+        ACCEPTED = 'accepted', 'Accepted by Expo'
+        RECEIPT_OK = 'receipt_ok', 'Handed to push provider'
+        FAILED = 'failed', 'Failed'
+        SKIPPED = 'skipped', 'Skipped'
+        UNKNOWN = 'unknown', 'Unknown delivery result'
+
+    subscription = models.ForeignKey(
+        Subscription, on_delete=models.CASCADE, related_name='push_notifications',
+    )
+    dedupe_key = models.CharField(max_length=64, unique=True)
+    kind = models.CharField(max_length=40, db_index=True)
+    stripe_subscription_id = models.CharField(max_length=255, blank=True, default='')
+    source_ref = models.CharField(max_length=255, blank=True, default='')
+    reference_at = models.DateTimeField(null=True, blank=True)
+    title = models.CharField(max_length=150)
+    body = models.TextField()
+    state = models.CharField(
+        max_length=20, choices=State.choices, default=State.PENDING, db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    expo_ticket_id = models.CharField(max_length=255, blank=True, default='', db_index=True)
+    token_digest = models.CharField(max_length=64, blank=True, default='')
+    receipt_checked_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=120, blank=True, default='')
+
+    class Meta:
+        ordering = ['created_at', 'pk']
+        indexes = [
+            models.Index(fields=['state', 'created_at']),
+            models.Index(fields=['state', 'sent_at']),
+        ]
+
+    def __str__(self):
+        return f'{self.kind} ({self.state})'

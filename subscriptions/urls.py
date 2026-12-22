@@ -3,7 +3,7 @@ from django.urls import path
 from .views import (
     SubscriptionStatusView, CreateCheckoutSessionView, CreateSubscriptionLinkView,
     ExchangeSubscriptionTokenView, CreateBillingPortalView, CancelSubscriptionView,
-    ResumeSubscriptionView,
+    ResumeSubscriptionView, PaymentMethodsView,
 )
 from .webhooks import StripeWebhookView
 
@@ -17,5 +17,6 @@ urlpatterns = [
     path('portal/', CreateBillingPortalView.as_view(), name='portal'),
     path('cancel/', CancelSubscriptionView.as_view(), name='cancel'),
     path('resume/', ResumeSubscriptionView.as_view(), name='resume'),
+    path('payment-methods/', PaymentMethodsView.as_view(), name='payment-methods'),
     path('webhook/', StripeWebhookView.as_view(), name='webhook'),
 ]

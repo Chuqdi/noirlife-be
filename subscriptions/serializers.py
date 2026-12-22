@@ -12,3 +12,5 @@ class CreateSubscriptionLinkSerializer(serializers.Serializer):
 
 class ExchangeSubscriptionTokenSerializer(serializers.Serializer):
     token = serializers.CharField(min_length=43, max_length=43, trim_whitespace=False)
+
+    email = serializers.EmailField(required=False, max_length=254)

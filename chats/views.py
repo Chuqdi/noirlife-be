@@ -1,7 +1,8 @@
 from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework import status, parsers
-
+from rest_framework.permissions import IsAuthenticated
+from subscriptions.permissions import HasActiveSubscription
 from utils.ResponseGenerator import ResponseGenerator
 from .models import ChatSession, Message
 from .serializers import ChatSessionSerializer, MessageSerializer
@@ -192,6 +193,10 @@ class SendMessageView(APIView):
 
 
 class PollNewMessagesView(APIView):
+    permission_classes = [
+        IsAuthenticated, HasActiveSubscription,
+        
+        ]  # Allow any authenticated user to poll for new messages
     """
     Frontend polls this to check if admin has replied since last_message_id.
     GET /chat/sessions/<session_id>/poll/?after=<last_message_id>

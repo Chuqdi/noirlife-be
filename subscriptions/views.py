@@ -17,7 +17,7 @@ from .models import Subscription, SubscriptionLink
 from .serializers import CreateSubscriptionLinkSerializer, ExchangeSubscriptionTokenSerializer
 from .services import (
     change_cancellation, consume_link, create_checkout, create_link,
-    create_portal, get_subscription, refresh_subscription,
+    create_portal, get_subscription, refresh_subscription, list_payment_methods,
 )
 
 logger = logging.getLogger(__name__)
@@ -138,12 +138,15 @@ class ExchangeSubscriptionTokenView(SubscriptionAPIView):
     def post(self, request):
         serializer = ExchangeSubscriptionTokenSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user, purpose = consume_link(serializer.validated_data['token'])
+        user, purpose = consume_link(
+            serializer.validated_data['token'], serializer.validated_data.get('email'),
+        )
         if purpose == SubscriptionLink.Purpose.PORTAL:
             data = create_portal(user)
         else:
             data = create_checkout(user)
         data['purpose'] = purpose
+        data['account_email'] = user.email
         return ResponseGenerator.response(
             data=data, message='Subscription link exchanged successfully.', status=status.HTTP_200_OK,
         )
@@ -177,5 +180,15 @@ class ResumeSubscriptionView(SubscriptionAPIView):
         subscription = change_cancellation(request.user, cancel=False)
         return ResponseGenerator.response(
             data=subscription_data(subscription), message='Subscription renewal enabled.',
+            status=status.HTTP_200_OK,
+        )
+
+
+
+class PaymentMethodsView(SubscriptionAPIView):
+    def get(self, request):
+        return ResponseGenerator.response(
+            data=list_payment_methods(request.user),
+            message='Payment methods retrieved successfully.',
             status=status.HTTP_200_OK,
         )

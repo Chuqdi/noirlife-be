@@ -3,6 +3,7 @@ import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone as utc_timezone
+from urllib.parse import urlencode
 
 import stripe
 from django.conf import settings
@@ -11,6 +12,7 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException
 
 from .models import Subscription, SubscriptionLink
+from .notifications import snapshot_subscription, queue_subscription_changes
 
 logger = logging.getLogger(__name__)
 stripe.api_key = settings.STRIPE_SECRET_KEY
@@ -66,6 +68,8 @@ def apply_remote(sub, remote):
     if not items or stripe_id(remote.get('customer')) != sub.stripe_customer_id:
         raise BillingError('Subscription does not match the configured plan.', 409)
 
+    previous = snapshot_subscription(sub)
+
     # Recent Stripe versions put billing periods on subscription items;
     # use the legacy field as a fallback for older API versions.
     periods = [item.get('current_period_end') for item in items
@@ -81,6 +85,7 @@ def apply_remote(sub, remote):
     sub.cancel_at = from_timestamp(remote.get('cancel_at'))
     sub.has_used_trial = sub.has_used_trial or bool(remote.get('trial_start'))
     sub.save()
+    queue_subscription_changes(previous, sub)
     return sub
 
 
@@ -152,7 +157,7 @@ def inspect_checkout(sub):
     session = as_dict(stripe.checkout.Session.retrieve(sub.checkout_session_id))
     if stripe_id(session.get('customer')) != sub.stripe_customer_id:
         raise BillingError('Checkout customer mismatch.')
-    if session['status'] == 'open' and session.get('url'):
+    if session['status'] == 'open' and (session.get('url') or session.get('client_secret')):
         return session
     if session['status'] == 'complete':
         # The completed session must have a subscription which is truly terminal
@@ -179,8 +184,14 @@ def find_open_checkout(sub):
     ).auto_paging_iter()
     for item in sessions:
         session = as_dict(item)
-        if (session.get('mode') == 'subscription' and session.get('url')
+        if (session.get('mode') == 'subscription'
                 and session.get('metadata', {}).get('app_plan') == 'premium'):
+            if not (session.get('url') or session.get('client_secret')):
+                session = as_dict(stripe.checkout.Session.retrieve(session['id']))
+            if session.get('status') != 'open':
+                continue
+            if not (session.get('url') or session.get('client_secret')):
+                raise BillingError('Existing checkout is not ready. Please try again shortly.')
             sub.checkout_session_id = session['id']
             sub.save(update_fields=['checkout_session_id', 'updated_at'])
             return session
@@ -214,6 +225,7 @@ def create_prepared_checkout(user, attempt_id):
     if sub.checkout_attempt_id != attempt_id:
         raise BillingError('Checkout changed. Please retry.')
 
+    trial_days = 0 if sub.has_used_trial else 7
     subscription_data = {'metadata': {'user_id': str(user.pk), 'app_plan': 'premium'}}
     if not sub.has_used_trial:
         subscription_data.update(
@@ -224,14 +236,18 @@ def create_prepared_checkout(user, attempt_id):
     remote = stripe.checkout.Session.create(
         customer=sub.stripe_customer_id,
         mode='subscription',
+        # Dahlia introduced the new embedded_page value; pin the request.
+        ui_mode='embedded_page',
+        stripe_version='2026-03-25.dahlia',
+        adaptive_pricing={'enabled': False},
         payment_method_types=['card'],
         payment_method_collection='always',
         line_items=[{'price': settings.STRIPE_PRICE_ID, 'quantity': 1}],
         subscription_data=subscription_data,
-        metadata={'user_id': str(user.pk), 'app_plan': 'premium'},
+        metadata={'user_id': str(user.pk), 'app_plan': 'premium', 'trial_days': str(trial_days)},
         client_reference_id=str(user.pk),
-        success_url=f'{base}/subscription/success?session_id={{CHECKOUT_SESSION_ID}}',
-        cancel_url=f'{base}/subscription',
+        return_url=f'{base}/subscription/success?session_id={{CHECKOUT_SESSION_ID}}',
+        redirect_on_completion='always',
         idempotency_key=f'premium-checkout-{attempt_id}',
     )
     session = as_dict(remote)
@@ -250,7 +266,10 @@ def create_checkout(user):
     if result.get('conflict'):
         raise BillingError('You already have a subscription. Manage it instead.')
     session = result['session']
-    return {'url': session['url'], 'session_id': session['id']}
+    raw_days = session.get('metadata', {}).get('trial_days')
+    trial_days = int(raw_days) if raw_days in ('0', '7') else None
+    return {'url': session.get('url'), 'client_secret': session.get('client_secret'),
+            'session_id': session['id'], 'trial_days': trial_days}
 
 
 def create_portal(user):
@@ -287,25 +306,59 @@ def token_digest(token):
 
 
 def create_link(user, purpose):
+    if not user.email:
+        raise BillingError('Add an email address to your account first.', 400)
     token = secrets.token_urlsafe(32)
     expires_at = timezone.now() + timedelta(minutes=5)
     SubscriptionLink.objects.create(
         user=user, purpose=purpose, token_hash=token_digest(token), expires_at=expires_at,
     )
-    # Fragment stays out of HTTP request URLs and Referer headers. Next.js must
-    # extract it client-side and POST it to exchange-token, then clear it.
-    return {'url': f"{settings.FRONTEND_URL.rstrip('/')}/subscription#token={token}",
+    # Email and token both stay in the fragment, out of HTTP request URLs.
+    # Next.js extracts them client-side, clears them, then POSTs on user action.
+    return {'url': f"{settings.FRONTEND_URL.rstrip('/')}/subscription#{urlencode({'email': user.email, 'token': token})}",
             'expires_at': expires_at, 'purpose': purpose}
 
 
 @transaction.atomic
-def consume_link(token):
+def consume_link(token, email=None):
     link = SubscriptionLink.objects.select_for_update().select_related('user').filter(
         token_hash=token_digest(token),
     ).first()
     now = timezone.now()
     if not link or link.used_at or link.expires_at <= now or not link.user.is_active:
         raise BillingError('This subscription link is invalid or expired.', 400)
+    if email is not None and email.casefold() != (link.user.email or '').casefold():
+        raise BillingError('This subscription link is invalid or expired.', 400)
     link.used_at = now
     link.save(update_fields=['used_at'])
     return link.user, link.purpose
+
+
+
+def list_payment_methods(user):
+    """Only Stripe references and display-safe card information; never PAN/CVC."""
+    sub = get_subscription(user)
+    if not sub.stripe_customer_id:
+        return []
+
+    customer = as_dict(stripe.Customer.retrieve(sub.stripe_customer_id))
+    default_id = stripe_id((customer.get('invoice_settings') or {}).get('default_payment_method'))
+    if sub.stripe_subscription_id and sub.status not in TERMINAL:
+        remote = as_dict(stripe.Subscription.retrieve(sub.stripe_subscription_id))
+        if stripe_id(remote.get('customer')) == sub.stripe_customer_id:
+            default_id = stripe_id(remote.get('default_payment_method')) or default_id
+
+    methods = stripe.PaymentMethod.list(customer=sub.stripe_customer_id, type='card', limit=100)
+    result = []
+    for payment_method in methods.auto_paging_iter():
+        pm = as_dict(payment_method)
+        card = pm.get('card') or {}
+        result.append({
+            'id': pm['id'],
+            'brand': card.get('brand'),
+            'last4': card.get('last4'),
+            'exp_month': card.get('exp_month'),
+            'exp_year': card.get('exp_year'),
+            'is_default': pm['id'] == default_id,
+        })
+    return result

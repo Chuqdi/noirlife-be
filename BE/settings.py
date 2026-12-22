@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     "lockeddestinations",
     "homelocations",
     "locations",
+    "subscriptions"
 ]
 
 MIDDLEWARE = [
@@ -105,21 +106,6 @@ DATABASES = {
     }
 }
 
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels_redis.core.RedisChannelLayer",
-        "CONFIG": {
-            "hosts": [
-                {
-                    "host": "127.0.0.1",
-                    "port": 6379,
-                    "socket_timeout": None,
-                }
-            ],
-        },
-    },
-}
-# postgresql://database_4u5n_user:lSxk8uEqjHCpkvc88rgOLPCJEIJ8uvdG@dpg-dab8um142hec73a8ljrg-a.oregon-postgres.render.com/database_4u5n
 
 # Password validation
 # https://docs.djangoproject.com/en/5.0/ref/settings/#auth-password-validators
@@ -178,6 +164,12 @@ REST_FRAMEWORK = {
 }
 
 
+REST_FRAMEWORK.setdefault("DEFAULT_THROTTLE_RATES", {}).update({
+    "subscription": "120/min",
+    "subscription_action": "15/min",
+    "subscription_exchange": "30/min",
+})
+
 
 AUTH_USER_MODEL = 'users.User'
 CORS_ALLOW_ALL_ORIGINS=True
@@ -222,13 +214,13 @@ GOOGLE_OAUTH_CLIENT_IDS = [
 
 
 
-DATABASES = {
-        'default': dj_database_url.config(
-            default=os.environ.get("DATABASE_URL"),
-            conn_max_age=600,
-            conn_health_checks=True,
-        )
-    }
+# DATABASES = {
+#         'default': dj_database_url.config(
+#             default=os.environ.get("DATABASE_URL"),
+#             conn_max_age=600,
+#             conn_health_checks=True,
+#         )
+#     }
 
 CHANNEL_LAYERS = {
     "default": {
@@ -261,3 +253,10 @@ TWILIO_MESSAGING_SERVICE_SID=os.environ.get("TWILIO_MESSAGING_SERVICE_SID")
 REVENUECAT_WEBHOOK_AUTH = os.environ["REVENUECAT_WEBHOOK_AUTH"]  # the secret you set in RevenueCat, without "Bearer "
 
 
+
+
+STRIPE_PRICE_ID=os.environ.get("STRIPE_PRICE_ID")
+STRIPE_SECRET_KEY=os.environ.get("STRIPE_SECRET_KEY")
+STRIPE_WEBHOOK_SECRET=os.environ.get("STRIPE_WEBHOOK_SECRET")
+FRONTEND_URL = "https://www.noirl.app/"
+# FRONTEND_URL = "http://localhost:3000"
