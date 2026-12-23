@@ -165,12 +165,13 @@ REST_FRAMEWORK = {
 }
 
 
-REST_FRAMEWORK.setdefault("DEFAULT_THROTTLE_RATES", {}).update({
+REST_FRAMEWORK.setdefault(
+    "DEFAULT_THROTTLE_RATES", {}
+).update({
     "subscription": "120/min",
     "subscription_action": "15/min",
     "subscription_exchange": "30/min",
 })
-
 
 AUTH_USER_MODEL = 'users.User'
 CORS_ALLOW_ALL_ORIGINS=True
@@ -270,3 +271,17 @@ WHATSAPP_VERIFY_TOKEN = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
 WHATSAPP_APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET", "")
 WHATSAPP_SAFETY_TEMPLATE = os.environ.get("WHATSAPP_SAFETY_TEMPLATE", "noirl_safety_alert")
 WHATSAPP_TEMPLATE_LANGUAGE = os.environ.get("WHATSAPP_TEMPLATE_LANGUAGE", "en_US")
+
+# SUBSCRIPTION PUSH NOTIFICATIONS
+
+SUBSCRIPTION_PUSH_ENABLED = True
+
+SUBSCRIPTION_PUSH_SENDER = (
+    "utils.expo_notifications.send_push_notification"
+)
+
+SUBSCRIPTION_PUSH_RECEIPTS = (
+    "utils.expo_notifications.check_push_receipts"
+)
+
+SUBSCRIPTION_PUSH_URL = "noirl://subscription"
