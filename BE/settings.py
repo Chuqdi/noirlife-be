@@ -60,7 +60,8 @@ INSTALLED_APPS = [
     "lockeddestinations",
     "homelocations",
     "locations",
-    "subscriptions"
+    "subscriptions",
+    "whatsapp_notifications"
 ]
 
 MIDDLEWARE = [
@@ -260,3 +261,12 @@ STRIPE_SECRET_KEY=os.environ.get("STRIPE_SECRET_KEY")
 STRIPE_WEBHOOK_SECRET=os.environ.get("STRIPE_WEBHOOK_SECRET")
 FRONTEND_URL = "https://www.noirl.app/"
 # FRONTEND_URL = "http://localhost:3000"
+
+WHATSAPP_ACCESS_TOKEN = os.environ.get("WHATSAPP_ACCESS_TOKEN", "")
+WHATSAPP_PHONE_NUMBER_ID = os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "")
+WHATSAPP_BUSINESS_ACCOUNT_ID = os.environ.get("WHATSAPP_BUSINESS_ACCOUNT_ID", "")
+WHATSAPP_API_VERSION = os.environ.get("WHATSAPP_API_VERSION", "v27.0")
+WHATSAPP_VERIFY_TOKEN = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
+WHATSAPP_APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET", "")
+WHATSAPP_SAFETY_TEMPLATE = os.environ.get("WHATSAPP_SAFETY_TEMPLATE", "noirl_safety_alert")
+WHATSAPP_TEMPLATE_LANGUAGE = os.environ.get("WHATSAPP_TEMPLATE_LANGUAGE", "en_US")

@@ -32,3 +32,5 @@ cloudinary
 django-cloudinary-storage
 Pillow
 stripe
+requests>=2.32,<3
+phonenumbers>=8.13,<10

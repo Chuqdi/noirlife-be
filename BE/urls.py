@@ -45,4 +45,5 @@ urlpatterns = [
     path("homelocations/",include("homelocations.urls")),
     path("locations/",include("locations.urls")),
     path("subscriptions/",include("subscriptions.urls")),
+    path("whatsapp/", include("whatsapp_notifications.urls")),
 ]
