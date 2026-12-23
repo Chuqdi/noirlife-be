@@ -1,7 +1,7 @@
 """Subscription push notifications; queue in DB transactions, send in a worker.
 
 No Expo network calls inside Stripe webhook or subscription database transactions.
-The existing push_notifications.py module is used through configurable imports.
+The existing utils.expo_notifications.py module is used through configurable imports.
 """
 
 import hashlib
@@ -386,7 +386,7 @@ def dispatch_pending_notifications(limit=200):
     if not enabled():
         return 0
     send = import_string(getattr(settings, 'SUBSCRIPTION_PUSH_SENDER',
-                                 'push_notifications.send_push_notification'))
+                                 'utils.expo_notifications.send_push_notification'))
     url = getattr(settings, 'SUBSCRIPTION_PUSH_URL', 'noirl://subscription')
     # A worker crash after claiming may have already sent the push. Record
     # uncertainty instead of blindly resending and risking duplicate notices.
@@ -456,7 +456,7 @@ def process_push_receipts(limit=500):
     if not outstanding:
         return 0
     fetch_receipts = import_string(getattr(settings, 'SUBSCRIPTION_PUSH_RECEIPTS',
-                                          'push_notifications.check_push_receipts'))
+                                          'utils.expo_notifications.check_push_receipts'))
     try:
         receipts = fetch_receipts([n.expo_ticket_id for n in outstanding])
     except Exception:
